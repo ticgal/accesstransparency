@@ -29,9 +29,17 @@
  * -------------------------------------------------------------------------
  */
 
-class PluginAccesstransparencyProfile extends CommonDBTM
+namespace GlpiPlugin\Accesstransparency;
+
+use CommonGLPI;
+use Html;
+use Migration;
+use ProfileRight;
+use Session;
+
+class Profile extends CommonGLPI
 {
-    public static $rightname = 'profile';
+    public static string $rightname = 'profile';
 
     /**
      * {@inheritDoc}
@@ -39,7 +47,7 @@ class PluginAccesstransparencyProfile extends CommonDBTM
     public function getTabNameForItem(CommonGLPI $item, $withtemplate = 0): string|array
     {
         switch ($item->getType()) {
-            case Profile::class:
+            case \Profile::class:
                 return self::createTabEntry('Access Transparency');
         }
         return '';
@@ -56,8 +64,8 @@ class PluginAccesstransparencyProfile extends CommonDBTM
     public static function displayTabContentForItem(CommonGLPI $item, $tabnum = 1, $withtemplate = 0): bool
     {
         switch ($item->getType()) {
-            case Profile::class:
-                /** @var Profile $item */
+            case \Profile::class:
+                /** @var \Profile $item */
                 $profile = new self();
                 return $profile->displayProfileForm($item);
         }
@@ -66,10 +74,10 @@ class PluginAccesstransparencyProfile extends CommonDBTM
 
     /**
      * Display the profile form for AccessTransparency rights
-     * @param  Profile $profile
+     * @param  \Profile $profile
      * @return bool
      */
-    public function displayProfileForm(Profile $profile): bool
+    public function displayProfileForm(\Profile $profile): bool
     {
         if (!Session::haveRight(self::$rightname, READ)) {
             return false;

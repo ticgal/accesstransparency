@@ -29,13 +29,30 @@
  * -------------------------------------------------------------------------
  */
 
+namespace GlpiPlugin\Accesstransparency;
+
+use CommonDBTM;
+use CommonGLPI;
+use CommonITILActor;
+use CommonITILObject;
+use DateTime;
+use DBConnection;
+use DBmysql;
+use DbUtils;
 use Glpi\Application\View\TemplateRenderer;
+use Glpi\Event;
 use Glpi\RichText\RichText;
 use Glpi\Search\SearchOption;
+use Group;
+use Migration;
+use ReflectionClass;
+use Session;
+use Supplier;
+use User;
 
-class PluginAccesstransparencyLog extends CommonDBTM
+class Log extends CommonDBTM
 {
-    public static $rightname = 'plugin_accesstransparency_view';
+    public static string $rightname = 'plugin_accesstransparency_view';
 
     public const LOG = 1;
     public const EVENT = 2;
@@ -56,9 +73,9 @@ class PluginAccesstransparencyLog extends CommonDBTM
     public static function cronPluginAccesstransparencyGetLogs($crontask)
     {
         $limit = (int) $crontask->fields['param'];
-        $excluded_users = array_flip(PluginAccesstransparencyConfig::getExcludedUsersIds());
+        $excluded_users = array_flip(Config::getExcludedUsersIds());
 
-        $tot = self::ingestSource(Log::getTable(), [], $limit, 'last_log_id', static function (array $row) use ($excluded_users): array {
+        $tot = self::ingestSource(\Log::getTable(), [], $limit, 'last_log_id', static function (array $row) use ($excluded_users): array {
             $inputs = [];
             foreach (self::getUsersIdsFromLogUserName((string) $row['user_name']) as $user_id) {
                 if (isset($excluded_users[$user_id])) {
@@ -109,7 +126,7 @@ class PluginAccesstransparencyLog extends CommonDBTM
                 ],
             ],
         ];
-        $tot += self::ingestSource(Glpi\Event::getTable(), $events_criteria, $limit, 'last_event_id', static function (array $row) use ($excluded_users): array {
+        $tot += self::ingestSource(Event::getTable(), $events_criteria, $limit, 'last_event_id', static function (array $row) use ($excluded_users): array {
             if ($row['service'] === 'Impersonate') {
                 // "A starts/stops impersonating user B": the event concerns both users
                 $users_ids = self::findUsersIdsInEventMessage((string) $row['message']);
@@ -161,7 +178,7 @@ class PluginAccesstransparencyLog extends CommonDBTM
         /** @var \DBmysql $DB */
         global $DB;
 
-        $cursor = (int) (PluginAccesstransparencyConfig::getInstance()->fields[$cursor_field] ?? 0);
+        $cursor = (int) (Config::getInstance()->fields[$cursor_field] ?? 0);
         $remaining = $limit > 0 ? $limit : PHP_INT_MAX;
         $added = 0;
 
@@ -209,8 +226,8 @@ class PluginAccesstransparencyLog extends CommonDBTM
         /** @var \DBmysql $DB */
         global $DB;
 
-        $config = PluginAccesstransparencyConfig::getInstance();
-        $DB->update(PluginAccesstransparencyConfig::getTable(), $cursors, ['id' => $config->getID()]);
+        $config = Config::getInstance();
+        $DB->update(Config::getTable(), $cursors, ['id' => $config->getID()]);
         $config->fields = $cursors + $config->fields;
     }
 
@@ -454,10 +471,25 @@ class PluginAccesstransparencyLog extends CommonDBTM
         }
 
         $users_id = (int) ($this->fields['users_id'] ?? 0);
-        $user = new User();
         return $users_id > 0
-         && $user->can($users_id, READ)
+         && self::canReadItem(new User(), $users_id)
          && self::canViewRowItem($this->fields);
+    }
+
+    /**
+     * Can the current user read this item, re-authentication aside?
+     *
+     * GLPI 12 requires a recent re-authentication to read some itemtypes (User, Group, Config...): can() then
+     * returns false and sets $reauth_needed when it is the only missing requirement. It is only used where the
+     * plugin shows the name or the link of an item, which is not the access the re-authentication protects (the core
+     * shows the names of users everywhere): the right, the entity scope and the ITEM_CAN hooks are still checked.
+     */
+    public static function canReadItem(CommonDBTM $item, int $items_id): bool
+    {
+        $input = null;
+        $reauth_needed = null;
+
+        return $item->can($items_id, READ, $input, $reauth_needed) || $reauth_needed === true;
     }
 
     /**
@@ -641,7 +673,7 @@ class PluginAccesstransparencyLog extends CommonDBTM
         switch ($data['source_type']) {
             case self::LOG:
                 // Same right as the core item history (Log::$rightname): the plugin right doesn't replace it
-                if (!Session::haveRight(Log::$rightname, READ)) {
+                if (!Session::haveRight(\Log::$rightname, READ)) {
                     return false;
                 }
                 $itemtype = (string) ($data['itemtype'] ?? '');
@@ -653,7 +685,7 @@ class PluginAccesstransparencyLog extends CommonDBTM
                 break;
             case self::EVENT:
                 // Same right as the core event log (Event::$rightname), whatever the item the event concerns
-                if (!Session::haveRight(Glpi\Event::$rightname, READ)) {
+                if (!Session::haveRight(Event::$rightname, READ)) {
                     return false;
                 }
                 // `field` holds the itemtype resolved from the glpi_events type (since 1.3.0, backfilled on upgrade),
@@ -710,7 +742,7 @@ class PluginAccesstransparencyLog extends CommonDBTM
         try {
             $item = getItemForItemtype($itemtype);
             // @phpstan-ignore instanceof.alwaysTrue (getItemForItemtype() returns false for abstract classes)
-            if (!($item instanceof CommonDBTM) || !$item->can($items_id, READ)) {
+            if (!($item instanceof CommonDBTM) || !self::canReadItem($item, $items_id)) {
                 return null;
             }
         } catch (\Error) {
@@ -784,7 +816,7 @@ class PluginAccesstransparencyLog extends CommonDBTM
         $SEARCHOPTION = SearchOption::getOptionsForItemtype($data["itemtype"]);
         // Stored at ingestion (1.3.1); older rows whose backfill found no source row read it from the core row
         $itemtype_link = $data['itemtype_link'] ?? null;
-        $log = new Log();
+        $log = new \Log();
         if ($itemtype_link === null) {
             $log->getFromDB($data["source_id"]);
             $itemtype_link = $log->fields['itemtype_link'] ?? null;
@@ -797,11 +829,11 @@ class PluginAccesstransparencyLog extends CommonDBTM
             $itemtype_link === null || $itemtype_link === ''
         ) {
             $needs_link = [
-                Log::HISTORY_UPDATE_DEVICE,
-                Log::HISTORY_ADD_RELATION, Log::HISTORY_UPDATE_RELATION, Log::HISTORY_DEL_RELATION,
-                Log::HISTORY_LOCK_RELATION, Log::HISTORY_UNLOCK_RELATION,
-                Log::HISTORY_ADD_SUBITEM, Log::HISTORY_UPDATE_SUBITEM, Log::HISTORY_DELETE_SUBITEM,
-                Log::HISTORY_LOCK_SUBITEM, Log::HISTORY_UNLOCK_SUBITEM,
+                \Log::HISTORY_UPDATE_DEVICE,
+                \Log::HISTORY_ADD_RELATION, \Log::HISTORY_UPDATE_RELATION, \Log::HISTORY_DEL_RELATION,
+                \Log::HISTORY_LOCK_RELATION, \Log::HISTORY_UNLOCK_RELATION,
+                \Log::HISTORY_ADD_SUBITEM, \Log::HISTORY_UPDATE_SUBITEM, \Log::HISTORY_DELETE_SUBITEM,
+                \Log::HISTORY_LOCK_SUBITEM, \Log::HISTORY_UNLOCK_SUBITEM,
             ];
             if (in_array((int) $data['action_code'], $needs_link, true)) {
                 return __s('Item not available or not visible to you', 'accesstransparency');
@@ -815,19 +847,19 @@ class PluginAccesstransparencyLog extends CommonDBTM
         $itemtable = $item->getTable();
 
         if ($data["action_code"]) {
-            $action_label = Log::getLinkedActionLabel($data["action_code"]);
+            $action_label = \Log::getLinkedActionLabel($data["action_code"]);
 
             // Yes it is an internal device
             switch ($data["action_code"]) {
-                case Log::HISTORY_CREATE_ITEM:
-                case Log::HISTORY_DELETE_ITEM:
-                case Log::HISTORY_LOCK_ITEM:
-                case Log::HISTORY_UNLOCK_ITEM:
-                case Log::HISTORY_RESTORE_ITEM:
+                case \Log::HISTORY_CREATE_ITEM:
+                case \Log::HISTORY_DELETE_ITEM:
+                case \Log::HISTORY_LOCK_ITEM:
+                case \Log::HISTORY_UNLOCK_ITEM:
+                case \Log::HISTORY_RESTORE_ITEM:
                     $message = htmlescape($action_label);
                     break;
 
-                case Log::HISTORY_ADD_DEVICE:
+                case \Log::HISTORY_ADD_DEVICE:
                     //TRANS: %s is the component name
                     $message = sprintf(
                         __s('%1$s: %2$s'),
@@ -836,7 +868,7 @@ class PluginAccesstransparencyLog extends CommonDBTM
                     );
                     break;
 
-                case Log::HISTORY_UPDATE_DEVICE:
+                case \Log::HISTORY_UPDATE_DEVICE:
                     $tmpfield = NOT_AVAILABLE;
                     $linktype_field = explode('#', $log->fields["itemtype_link"]);
                     $linktype       = $linktype_field[0];
@@ -864,7 +896,7 @@ class PluginAccesstransparencyLog extends CommonDBTM
                     );
                     break;
 
-                case Log::HISTORY_DELETE_DEVICE:
+                case \Log::HISTORY_DELETE_DEVICE:
                     //TRANS: %s is the component name
                     $message = sprintf(
                         __s('%1$s: %2$s'),
@@ -873,7 +905,7 @@ class PluginAccesstransparencyLog extends CommonDBTM
                     );
                     break;
 
-                case Log::HISTORY_LOCK_DEVICE:
+                case \Log::HISTORY_LOCK_DEVICE:
                     //TRANS: %s is the component name
                     $message = sprintf(
                         __s('%1$s: %2$s'),
@@ -882,7 +914,7 @@ class PluginAccesstransparencyLog extends CommonDBTM
                     );
                     break;
 
-                case Log::HISTORY_UNLOCK_DEVICE:
+                case \Log::HISTORY_UNLOCK_DEVICE:
                     //TRANS: %s is the component name
                     $message = sprintf(
                         __s('%1$s: %2$s'),
@@ -891,7 +923,7 @@ class PluginAccesstransparencyLog extends CommonDBTM
                     );
                     break;
 
-                case Log::HISTORY_INSTALL_SOFTWARE:
+                case \Log::HISTORY_INSTALL_SOFTWARE:
                     //TRANS: %s is the software name
                     $message = sprintf(
                         __s('%1$s: %2$s'),
@@ -900,7 +932,7 @@ class PluginAccesstransparencyLog extends CommonDBTM
                     );
                     break;
 
-                case Log::HISTORY_UNINSTALL_SOFTWARE:
+                case \Log::HISTORY_UNINSTALL_SOFTWARE:
                     //TRANS: %s is the software name
                     $message = sprintf(
                         __s('%1$s: %2$s'),
@@ -909,7 +941,7 @@ class PluginAccesstransparencyLog extends CommonDBTM
                     );
                     break;
 
-                case Log::HISTORY_DISCONNECT_DEVICE:
+                case \Log::HISTORY_DISCONNECT_DEVICE:
                     //TRANS: %s is the item name
                     $message = sprintf(
                         __s('%1$s: %2$s'),
@@ -918,7 +950,7 @@ class PluginAccesstransparencyLog extends CommonDBTM
                     );
                     break;
 
-                case Log::HISTORY_CONNECT_DEVICE:
+                case \Log::HISTORY_CONNECT_DEVICE:
                     //TRANS: %s is the item name
                     $message = sprintf(
                         __s('%1$s: %2$s'),
@@ -927,11 +959,11 @@ class PluginAccesstransparencyLog extends CommonDBTM
                     );
                     break;
 
-                case Log::HISTORY_LOG_SIMPLE_MESSAGE:
+                case \Log::HISTORY_LOG_SIMPLE_MESSAGE:
                     $message = htmlescape($data["new_value"]);
                     break;
 
-                case Log::HISTORY_ADD_RELATION:
+                case \Log::HISTORY_ADD_RELATION:
                     $as = false;
                     if ($data['id_search_option']) {
                         // Record with specific value in `_force_log_option`
@@ -993,7 +1025,7 @@ class PluginAccesstransparencyLog extends CommonDBTM
                     }
                     break;
 
-                case Log::HISTORY_UPDATE_RELATION:
+                case \Log::HISTORY_UPDATE_RELATION:
                     $linktype_field = explode('#', $log->fields["itemtype_link"]);
                     $linktype     = $linktype_field[0];
                     $message = sprintf(
@@ -1007,7 +1039,7 @@ class PluginAccesstransparencyLog extends CommonDBTM
                     );
                     break;
 
-                case Log::HISTORY_DEL_RELATION:
+                case \Log::HISTORY_DEL_RELATION:
                     $as = false;
                     if ($data['id_search_option']) {
                         // Record with specific value in `_force_log_option`
@@ -1030,7 +1062,7 @@ class PluginAccesstransparencyLog extends CommonDBTM
                     }
                     break;
 
-                case Log::HISTORY_LOCK_RELATION:
+                case \Log::HISTORY_LOCK_RELATION:
                     $message = sprintf(
                         __s('%1$s: %2$s'),
                         htmlescape($action_label),
@@ -1038,7 +1070,7 @@ class PluginAccesstransparencyLog extends CommonDBTM
                     );
                     break;
 
-                case Log::HISTORY_UNLOCK_RELATION:
+                case \Log::HISTORY_UNLOCK_RELATION:
                     $message = sprintf(
                         __s('%1$s: %2$s'),
                         htmlescape($action_label),
@@ -1046,7 +1078,7 @@ class PluginAccesstransparencyLog extends CommonDBTM
                     );
                     break;
 
-                case Log::HISTORY_ADD_SUBITEM:
+                case \Log::HISTORY_ADD_SUBITEM:
                     $tmpfield = '';
                     if ($item2 = getItemForItemtype($log->fields["itemtype_link"])) {
                         $tmpfield = $item2->getTypeName(1);
@@ -1063,7 +1095,7 @@ class PluginAccesstransparencyLog extends CommonDBTM
 
                     break;
 
-                case Log::HISTORY_UPDATE_SUBITEM:
+                case \Log::HISTORY_UPDATE_SUBITEM:
                     $tmpfield = '';
                     if ($item2 = getItemForItemtype($log->fields["itemtype_link"])) {
                         $tmpfield = $item2->getTypeName(1);
@@ -1088,7 +1120,7 @@ class PluginAccesstransparencyLog extends CommonDBTM
 
                     break;
 
-                case Log::HISTORY_DELETE_SUBITEM:
+                case \Log::HISTORY_DELETE_SUBITEM:
                     $tmpfield = '';
                     if ($item2 = getItemForItemtype($log->fields["itemtype_link"])) {
                         $tmpfield = $item2->getTypeName(1);
@@ -1104,7 +1136,7 @@ class PluginAccesstransparencyLog extends CommonDBTM
                     );
                     break;
 
-                case Log::HISTORY_LOCK_SUBITEM:
+                case \Log::HISTORY_LOCK_SUBITEM:
                     $tmpfield = '';
                     if ($item2 = getItemForItemtype($log->fields["itemtype_link"])) {
                         $tmpfield = $item2->getTypeName(1);
@@ -1120,7 +1152,7 @@ class PluginAccesstransparencyLog extends CommonDBTM
                     );
                     break;
 
-                case Log::HISTORY_UNLOCK_SUBITEM:
+                case \Log::HISTORY_UNLOCK_SUBITEM:
                     $tmpfield = '';
                     if ($item2 = getItemForItemtype($log->fields["itemtype_link"])) {
                         $tmpfield = $item2->getTypeName(1);
@@ -1136,7 +1168,7 @@ class PluginAccesstransparencyLog extends CommonDBTM
                     );
                     break;
 
-                case Log::HISTORY_SEND_WEBHOOK:
+                case \Log::HISTORY_SEND_WEBHOOK:
                     $message = sprintf(
                         __s('%1$s: %2$s'),
                         htmlescape($action_label),
@@ -1152,7 +1184,7 @@ class PluginAccesstransparencyLog extends CommonDBTM
                 default:
                     $fct = [$log->fields['itemtype_link'], 'getHistoryEntry'];
                     if (
-                        ($data['action_code'] >= Log::HISTORY_PLUGIN)
+                        ($data['action_code'] >= \Log::HISTORY_PLUGIN)
                         && $log->fields['itemtype_link']
                         && is_callable($fct)
                     ) {
@@ -1379,7 +1411,7 @@ class PluginAccesstransparencyLog extends CommonDBTM
             // 1.3.1: itemtype_link of the source history row, so that the message doesn't depend on a core row
             // the core may have purged. Rows whose source row is already gone stay NULL.
             $migration->addField($table, 'itemtype_link', 'string', ['after' => 'source_items_id']);
-            $core_logs_table = Log::getTable();
+            $core_logs_table = \Log::getTable();
             $migration->addPostQuery($DB->buildUpdate(
                 $table,
                 ["$table.itemtype_link" => new \Glpi\DBAL\QueryExpression(DBmysql::quoteName("$core_logs_table.itemtype_link"))],
@@ -1405,7 +1437,7 @@ class PluginAccesstransparencyLog extends CommonDBTM
         global $DB;
 
         $table = self::getTable();
-        $events_table = Glpi\Event::getTable();
+        $events_table = Event::getTable();
 
         // 1.3.0-beta stored '' for every unresolved type: only core "system" events (items_id 0) may keep it.
         // The others go back to NULL ("unknown") to be resolved again below, or stay hidden.

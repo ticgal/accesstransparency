@@ -29,15 +29,17 @@
  * -------------------------------------------------------------------------
  */
 
+namespace GlpiPlugin\Accesstransparency;
+
 use Glpi\Csv\ExportToCsvInterface;
-use League\Csv\Writer;
+use RuntimeException;
 use Symfony\Component\HttpFoundation\HeaderUtils;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
  * CSV export of the rows displayed on the User and Document tabs.
  */
-class PluginAccesstransparencyCsvexport implements ExportToCsvInterface
+class Csvexport implements ExportToCsvInterface
 {
     /**
      * Maximum number of rows exported at once (each row may need several queries to be built)
@@ -83,19 +85,25 @@ class PluginAccesstransparencyCsvexport implements ExportToCsvInterface
     /**
      * Build the CSV as a response, to be returned by the legacy front script.
      *
-     * Glpi\Csv\CsvResponse::output() sends the headers and flushes the output itself,
-     * which GLPI 11 reports as unexpected output of a legacy script.
+     * Glpi\Csv\CsvResponse::output() sends the headers and writes to the output itself,
+     * which GLPI reports as unexpected output of a legacy script.
      */
     public function toResponse(): Response
     {
-        // Same settings as Glpi\Csv\CsvResponse::output()
-        $csv = Writer::createFromString('');
-        $csv->setEscape('');
-        $csv->setDelimiter($_SESSION["glpicsv_delimiter"] ?? ";");
-        $csv->insertOne($this->getFileHeader());
-        $csv->insertAll($this->getFileContent());
+        // Same format as Glpi\Csv\CsvResponse::output(): UTF-8 BOM, double quotes, CRLF line endings
+        $stream = fopen('php://temp', 'r+');
+        if ($stream === false) {
+            throw new RuntimeException('Unable to open a temporary stream for the CSV export');
+        }
+        $delimiter = (string) ($_SESSION['glpicsv_delimiter'] ?? ';');
+        foreach ([$this->getFileHeader(), ...$this->getFileContent()] as $row) {
+            fputcsv($stream, $row, $delimiter, '"', '', "\r\n");
+        }
+        rewind($stream);
+        $csv = "\xEF\xBB\xBF" . stream_get_contents($stream);
+        fclose($stream);
 
-        return new Response($csv->toString(), 200, [
+        return new Response($csv, 200, [
             'Content-Type'        => 'text/csv; charset=UTF-8',
             'Content-Disposition' => HeaderUtils::makeDisposition(HeaderUtils::DISPOSITION_ATTACHMENT, (string) $this->getFileName()),
         ]);

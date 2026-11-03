@@ -30,25 +30,33 @@
  */
 
 use Glpi\Exception\Http\NotFoundHttpException;
+use GlpiPlugin\Accesstransparency\Csvexport;
+use GlpiPlugin\Accesstransparency\Log;
 
 if (!Plugin::isPluginActive('accesstransparency')) {
     throw new NotFoundHttpException();
 }
 
-Session::checkRight(PluginAccesstransparencyLog::$rightname, READ);
+Session::checkRight(Log::$rightname, READ);
 
 $user = new User();
 $users_id = (int) ($_GET['id'] ?? 0);
-// Same checks as the User tab (core checks can(READ) before loading a tab): the itemtype right and the item scope
-if ($users_id <= 0 || !$user->can($users_id, READ)) {
+// Same checks as the User tab (core checks can(READ) before loading a tab): the itemtype right, the item scope
+// and, since GLPI 12, a recent re-authentication (User requires it, like its form)
+$input = null;
+$reauth_needed = null;
+if ($users_id <= 0 || !$user->can($users_id, READ, $input, $reauth_needed)) {
+    if ($reauth_needed) {
+        User::redirectToReauthPrompt();
+    }
     throw new NotFoundHttpException();
 }
 
-$filters = PluginAccesstransparencyLog::normalizeFilters($_GET['filters'] ?? []);
-$sql_filters = PluginAccesstransparencyLog::convertFiltersValuesToSqlCriteria($filters);
+$filters = Log::normalizeFilters($_GET['filters'] ?? []);
+$sql_filters = Log::convertFiltersValuesToSqlCriteria($filters);
 
 $rows = [];
-foreach (PluginAccesstransparencyLog::getHistoryData($user, 0, PluginAccesstransparencyCsvexport::MAX_ROWS, $sql_filters) as $log) {
+foreach (Log::getHistoryData($user, 0, Csvexport::MAX_ROWS, $sql_filters) as $log) {
     $rows[] = [
         $log['id'],
         $log['source_type'],
@@ -56,11 +64,11 @@ foreach (PluginAccesstransparencyLog::getHistoryData($user, 0, PluginAccesstrans
         $log['message'],
     ];
 }
-if (countElementsInTable(PluginAccesstransparencyLog::getTable(), ['users_id' => $users_id] + $sql_filters) > PluginAccesstransparencyCsvexport::MAX_ROWS) {
-    $rows[] = PluginAccesstransparencyCsvexport::getTruncatedRow(4);
+if (countElementsInTable(Log::getTable(), ['users_id' => $users_id] + $sql_filters) > Csvexport::MAX_ROWS) {
+    $rows[] = Csvexport::getTruncatedRow(4);
 }
 
-return (new PluginAccesstransparencyCsvexport(
+return (new Csvexport(
     sprintf('accesstransparency-user-%d.csv', $users_id),
     [__('ID'), __('Source'), _n('Date', 'Dates', 1), __('Message')],
     $rows,

@@ -29,11 +29,20 @@
  * -------------------------------------------------------------------------
  */
 
-use Glpi\Application\View\TemplateRenderer;
+namespace GlpiPlugin\Accesstransparency;
 
-class PluginAccesstransparencyConfig extends CommonDBTM
+use CommonDBTM;
+use CommonGLPI;
+use CronTask;
+use DBConnection;
+use Glpi\Application\View\TemplateRenderer;
+use Migration;
+use Session;
+use User;
+
+class Config extends CommonDBTM
 {
-    public static $rightname = 'config';
+    public static string $rightname = 'config';
 
     private static ?self $instance = null;
 
@@ -58,6 +67,14 @@ class PluginAccesstransparencyConfig extends CommonDBTM
         return 'Access Transparency';
     }
 
+    /**
+     * Same as GLPI setup (\Config): updating the settings requires a recent re-authentication
+     */
+    protected static function itemTypeRequiresReauthentication(): bool
+    {
+        return true;
+    }
+
     public static function getInstance(int $n = 1): self
     {
         if (!isset(self::$instance)) {
@@ -71,7 +88,7 @@ class PluginAccesstransparencyConfig extends CommonDBTM
 
     public function getTabNameForItem(CommonGLPI $item, $withtemplate = 0): string|array
     {
-        if ($item::getType() === Config::getType()) {
+        if ($item::getType() === \Config::getType()) {
             return self::createTabEntry(self::getTypeName());
         }
 
@@ -80,7 +97,7 @@ class PluginAccesstransparencyConfig extends CommonDBTM
 
     public static function displayTabContentForItem(CommonGLPI $item, $tabnum = 1, $withtemplate = 0): bool
     {
-        if ($item::getType() === Config::getType()) {
+        if ($item::getType() === \Config::getType()) {
             self::showConfigForm();
         }
         return true;
@@ -141,7 +158,7 @@ class PluginAccesstransparencyConfig extends CommonDBTM
         // Log update fields in history manually
         foreach ($this->fields as $key => $value) {
             if (isset($input[$key]) && $input[$key] != $value) {
-                Log::history(1, Config::class, [1, $key . ' ' . $value, $input[$key]]);
+                \Log::history(1, \Config::class, [1, $key . ' ' . $value, $input[$key]]);
             }
         }
         return $input;
@@ -227,7 +244,7 @@ class PluginAccesstransparencyConfig extends CommonDBTM
             return 0;
         }
 
-        $table = PluginAccesstransparencyLog::getTable();
+        $table = Log::getTable();
         $where = ['source_date' => ['<', date('Y-m-d H:i:s', strtotime(sprintf('-%d months', $months)))]];
 
         $count = countElementsInTable($table, $where);
@@ -280,8 +297,8 @@ class PluginAccesstransparencyConfig extends CommonDBTM
             $migration->addField($table, 'excluded_logins', 'text', ['after' => 'log_retention_minutes']);
 
             // 1.3.0: cursors of the log ingestion cron, started where the previous version stopped
-            $logs_table = PluginAccesstransparencyLog::getTable();
-            foreach (['last_log_id' => PluginAccesstransparencyLog::LOG, 'last_event_id' => PluginAccesstransparencyLog::EVENT] as $field => $source_type) {
+            $logs_table = Log::getTable();
+            foreach (['last_log_id' => Log::LOG, 'last_event_id' => Log::EVENT] as $field => $source_type) {
                 if (!$DB->fieldExists($table, $field)) {
                     $migration->addField($table, $field, 'fkey');
                     if ($DB->tableExists($logs_table)) {

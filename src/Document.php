@@ -29,11 +29,18 @@
  * -------------------------------------------------------------------------
  */
 
-use Glpi\Application\View\TemplateRenderer;
+namespace GlpiPlugin\Accesstransparency;
 
-class PluginAccesstransparencyDocument extends CommonDBTM
+use CommonDBTM;
+use CommonGLPI;
+use DBConnection;
+use Glpi\Application\View\TemplateRenderer;
+use Session;
+use User;
+
+class Document extends CommonGLPI
 {
-    public static $rightname = 'plugin_accesstransparency_view';
+    public static string $rightname = 'plugin_accesstransparency_view';
     public static function getTypeName($nb = 0): string
     {
         return __('Access Transparency', 'accesstransparency');
@@ -47,20 +54,20 @@ class PluginAccesstransparencyDocument extends CommonDBTM
     private const NO_USER_ID = 2147483647;
 
     /**
-     * Can the current user read this user (entity scope included)?
+     * Can the current user read this user (entity scope included, re-authentication aside: only the name is shown)?
      */
     private static function canSeeUser(int $users_id): bool
     {
         static $cache = [];
 
-        return $cache[$users_id] ??= $users_id > 0 && (new User())->can($users_id, READ);
+        return $cache[$users_id] ??= $users_id > 0 && Log::canReadItem(new User(), $users_id);
     }
 
     /**
      * Filters of the tab and the CSV: the user filter can only select users the viewer can read, otherwise
      * filtering by a hidden user would tell whether they opened the document.
      *
-     * @param array $filters already normalized by PluginAccesstransparencyLog::normalizeFilters()
+     * @param array $filters already normalized by Log::normalizeFilters()
      */
     public static function restrictFiltersToVisibleUsers(array $filters): array
     {
@@ -83,11 +90,11 @@ class PluginAccesstransparencyDocument extends CommonDBTM
         $query = [
             'SELECT'    => 'users_id',
             'DISTINCT'  => true,
-            'FROM'      => PluginAccesstransparencyLog::getTable(),
+            'FROM'      => Log::getTable(),
             'WHERE'     => [
                 'itemtype'    => $item::getType(),
                 'items_id'    => $items_id,
-                'source_type' => PluginAccesstransparencyLog::DOCUMENT,
+                'source_type' => Log::DOCUMENT,
             ],
             'ORDER'     => 'id DESC',
         ];
@@ -113,13 +120,13 @@ class PluginAccesstransparencyDocument extends CommonDBTM
 
     public function getTabNameForItem(CommonGLPI $item, $withtemplate = 0): string|array
     {
-        if (!($item instanceof Document) || !self::canViewForDocument($item)) {
+        if (!($item instanceof \Document) || !self::canViewForDocument($item)) {
             return '';
         }
 
         $nb = 0;
         if ($_SESSION['glpishow_count_on_tabs']) {
-            $nb = countElementsInTable(PluginAccesstransparencyLog::getTable(), ['itemtype' => $item::getType(), 'items_id' => $item->getID(), 'source_type' => PluginAccesstransparencyLog::DOCUMENT]);
+            $nb = countElementsInTable(Log::getTable(), ['itemtype' => $item::getType(), 'items_id' => $item->getID(), 'source_type' => Log::DOCUMENT]);
         }
         return self::createTabEntry(self::getTypeName(1), $nb);
     }
@@ -127,19 +134,19 @@ class PluginAccesstransparencyDocument extends CommonDBTM
     public static function displayTabContentForItem(CommonGLPI $item, $tabnum = 1, $withtemplate = 0)
     {
         // The tab content can be requested directly, so the rights are checked again here
-        if ($item instanceof Document && self::canViewForDocument($item)) {
+        if ($item instanceof \Document && self::canViewForDocument($item)) {
             self::displayUserInteractionsForDocument($item);
         }
 
         return true;
     }
 
-    private static function canViewForDocument(Document $item): bool
+    private static function canViewForDocument(\Document $item): bool
     {
         return Session::haveRight(self::$rightname, READ) && $item->canViewItem();
     }
 
-    public static function displayUserInteractionsForDocument(Document $doc)
+    public static function displayUserInteractionsForDocument(\Document $doc)
     {
         /** @var array $CFG_GLPI */
         global $CFG_GLPI;
@@ -147,14 +154,14 @@ class PluginAccesstransparencyDocument extends CommonDBTM
         $document_id = intval($doc->getID());
 
         $start       = max(0, (int) ($_GET["start"] ?? 0));
-        $filters     = self::restrictFiltersToVisibleUsers(PluginAccesstransparencyLog::normalizeFilters($_GET['filters'] ?? []));
+        $filters     = self::restrictFiltersToVisibleUsers(Log::normalizeFilters($_GET['filters'] ?? []));
         $is_filtered = count($filters) > 0;
-        $filters['source'] = [PluginAccesstransparencyLog::DOCUMENT];
-        $sql_filters = PluginAccesstransparencyLog::convertFiltersValuesToSqlCriteria($filters);
+        $filters['source'] = [Log::DOCUMENT];
+        $sql_filters = Log::convertFiltersValuesToSqlCriteria($filters);
         unset($filters['source']);
 
-        $total_number    = countElementsInTable(PluginAccesstransparencyLog::getTable(), ['items_id' => $document_id, 'itemtype' => $doc::getType(), 'source_type' => PluginAccesstransparencyLog::DOCUMENT]);
-        $filtered_number = countElementsInTable(PluginAccesstransparencyLog::getTable(), ['items_id' => $document_id, 'itemtype' => $doc::getType(), 'source_type' => PluginAccesstransparencyLog::DOCUMENT] + $sql_filters);
+        $total_number    = countElementsInTable(Log::getTable(), ['items_id' => $document_id, 'itemtype' => $doc::getType(), 'source_type' => Log::DOCUMENT]);
+        $filtered_number = countElementsInTable(Log::getTable(), ['items_id' => $document_id, 'itemtype' => $doc::getType(), 'source_type' => Log::DOCUMENT] + $sql_filters);
 
 
         TemplateRenderer::getInstance()->display('@accesstransparency/pages/document.html.twig', [
@@ -184,7 +191,7 @@ class PluginAccesstransparencyDocument extends CommonDBTM
         $DBread = DBConnection::getReadConnection();
 
         $query = [
-            'FROM' => PluginAccesstransparencyLog::getTable(),
+            'FROM' => Log::getTable(),
             'WHERE' => [
                 'items_id' => $item->getID(),
                 'itemtype' => $item::getType(),
@@ -208,7 +215,7 @@ class PluginAccesstransparencyDocument extends CommonDBTM
             $tmp['user_name'] = $can_see_user
                 ? User::getNameForLog($data['users_id'])
                 : __s('Item not available or not visible to you', 'accesstransparency');
-            $tmp['opened_from'] = PluginAccesstransparencyLog::resolveSourceItem(
+            $tmp['opened_from'] = Log::resolveSourceItem(
                 $data['source_itemtype'] ?? null,
                 (int) ($data['source_items_id'] ?? 0),
             );

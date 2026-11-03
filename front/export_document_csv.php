@@ -30,12 +30,15 @@
  */
 
 use Glpi\Exception\Http\NotFoundHttpException;
+use GlpiPlugin\Accesstransparency\Csvexport;
+use GlpiPlugin\Accesstransparency\Document as PluginDocument;
+use GlpiPlugin\Accesstransparency\Log;
 
 if (!Plugin::isPluginActive('accesstransparency')) {
     throw new NotFoundHttpException();
 }
 
-Session::checkRight(PluginAccesstransparencyDocument::$rightname, READ);
+Session::checkRight(PluginDocument::$rightname, READ);
 
 $doc = new Document();
 $documents_id = (int) ($_GET['id'] ?? 0);
@@ -44,12 +47,12 @@ if ($documents_id <= 0 || !$doc->can($documents_id, READ)) {
     throw new NotFoundHttpException();
 }
 
-$filters = PluginAccesstransparencyDocument::restrictFiltersToVisibleUsers(PluginAccesstransparencyLog::normalizeFilters($_GET['filters'] ?? []));
-$filters['source'] = [PluginAccesstransparencyLog::DOCUMENT];
-$sql_filters = PluginAccesstransparencyLog::convertFiltersValuesToSqlCriteria($filters);
+$filters = PluginDocument::restrictFiltersToVisibleUsers(Log::normalizeFilters($_GET['filters'] ?? []));
+$filters['source'] = [Log::DOCUMENT];
+$sql_filters = Log::convertFiltersValuesToSqlCriteria($filters);
 
 $rows = [];
-foreach (PluginAccesstransparencyDocument::getHistoryData($doc, 0, PluginAccesstransparencyCsvexport::MAX_ROWS, $sql_filters) as $log) {
+foreach (PluginDocument::getHistoryData($doc, 0, Csvexport::MAX_ROWS, $sql_filters) as $log) {
     $rows[] = [
         $log['id'],
         $log['source_date'],
@@ -58,11 +61,11 @@ foreach (PluginAccesstransparencyDocument::getHistoryData($doc, 0, PluginAccesst
     ];
 }
 $doc_criteria = ['items_id' => $documents_id, 'itemtype' => Document::getType()] + $sql_filters;
-if (countElementsInTable(PluginAccesstransparencyLog::getTable(), $doc_criteria) > PluginAccesstransparencyCsvexport::MAX_ROWS) {
-    $rows[] = PluginAccesstransparencyCsvexport::getTruncatedRow(4);
+if (countElementsInTable(Log::getTable(), $doc_criteria) > Csvexport::MAX_ROWS) {
+    $rows[] = Csvexport::getTruncatedRow(4);
 }
 
-return (new PluginAccesstransparencyCsvexport(
+return (new Csvexport(
     sprintf('accesstransparency-document-%d.csv', $documents_id),
     [__('ID'), _n('Date', 'Dates', 1), User::getTypeName(1), __('Opened from', 'accesstransparency')],
     $rows,

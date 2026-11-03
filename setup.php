@@ -30,10 +30,15 @@
  */
 
 use Glpi\Plugin\Hooks;
+use GlpiPlugin\Accesstransparency\Config as PluginConfig;
+use GlpiPlugin\Accesstransparency\Document as PluginDocument;
+use GlpiPlugin\Accesstransparency\Log;
+use GlpiPlugin\Accesstransparency\Profile as PluginProfile;
 
-define('PLUGIN_ACCESSTRANSPARENCY_VERSION', '1.3.1');
-define('PLUGIN_ACCESSTRANSPARENCY_MIN_GLPI', '11.0.0');
-define('PLUGIN_ACCESSTRANSPARENCY_MAX_GLPI', '11.0.99');
+define('PLUGIN_ACCESSTRANSPARENCY_VERSION', '2.0.0-beta.1');
+define('PLUGIN_ACCESSTRANSPARENCY_MIN_GLPI', '12.0.0');
+// Exclusive upper bound
+define('PLUGIN_ACCESSTRANSPARENCY_MAX_GLPI', '12.1.0');
 
 /**
  * Plugin_Version_accesstransparency
@@ -65,16 +70,16 @@ function plugin_init_accesstransparency(): void
     /** @var array $PLUGIN_HOOKS */
     global $PLUGIN_HOOKS;
 
-    Plugin::registerClass(PluginAccesstransparencyConfig::class, ['addtabon' => Config::class]);
-    Plugin::registerClass(PluginAccesstransparencyProfile::class, ['addtabon' => Profile::class]);
-    Plugin::registerClass(PluginAccesstransparencyLog::class, ['addtabon' => User::class]);
-    Plugin::registerClass(PluginAccesstransparencyDocument::class, ['addtabon' => Document::class]);
+    Plugin::registerClass(PluginConfig::class, ['addtabon' => Config::class]);
+    Plugin::registerClass(PluginProfile::class, ['addtabon' => Profile::class]);
+    Plugin::registerClass(Log::class, ['addtabon' => User::class]);
+    Plugin::registerClass(PluginDocument::class, ['addtabon' => Document::class]);
 
     // Document downloads are tracked server-side (see hook.php)
     $PLUGIN_HOOKS[Hooks::POST_INIT]['accesstransparency'] = 'plugin_accesstransparency_track_document_download';
 
     $PLUGIN_HOOKS[Hooks::ITEM_PURGE]['accesstransparency'] = [
-        User::class => [PluginAccesstransparencyLog::class, 'itemPurge'],
+        User::class => [Log::class, 'itemPurge'],
     ];
 
     $PLUGIN_HOOKS[Hooks::CONFIG_PAGE]['accesstransparency'] = 'front/config.form.php';

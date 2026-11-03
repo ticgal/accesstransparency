@@ -29,13 +29,18 @@
  * -------------------------------------------------------------------------
  */
 
+use Glpi\Exception\Http\NotFoundHttpException;
+use GlpiPlugin\Accesstransparency\Config;
+
 if (!Plugin::isPluginActive('accesstransparency')) {
-    throw new \Glpi\Exception\Http\NotFoundHttpException();
+    throw new NotFoundHttpException();
 }
 
-Session::checkRight('config', UPDATE);
+Session::checkRight(Config::$rightname, UPDATE);
+// Same as GLPI setup: changing the settings requires a recent re-authentication
+Config::checkReAuthenticationOrRedirect();
 
-$config = new PluginAccesstransparencyConfig();
+$config = new Config();
 if (isset($_POST["update"])) {
     $config->check($_POST['id'], UPDATE);
     $config->update($_POST);
@@ -46,5 +51,5 @@ if (isset($_POST["update"])) {
 global $CFG_GLPI;
 
 $redirect = $CFG_GLPI["root_doc"] . "/front/config.form.php";
-$redirect .= "?forcetab=" . urlencode('PluginAccesstransparencyConfig$1');
+$redirect .= "?forcetab=" . urlencode(Config::class . '$1');
 Html::redirect($redirect);

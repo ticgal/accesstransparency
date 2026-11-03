@@ -29,6 +29,21 @@
  * -------------------------------------------------------------------------
  */
 
+use GlpiPlugin\Accesstransparency\Config;
+use GlpiPlugin\Accesstransparency\Document as PluginDocument;
+use GlpiPlugin\Accesstransparency\Log;
+use GlpiPlugin\Accesstransparency\Profile as PluginProfile;
+
+/**
+ * Classes of the plugin, in install order (the configuration first: its upgrade reads the logs table)
+ *
+ * @return class-string[]
+ */
+function plugin_accesstransparency_get_classes(): array
+{
+    return [Config::class, PluginDocument::class, Log::class, PluginProfile::class];
+}
+
 /**
  * Call all install methods of the plugin
  *
@@ -36,15 +51,28 @@
  */
 function plugin_accesstransparency_install(): bool
 {
+    /** @var \DBmysql $DB */
+    global $DB;
+
     $migration = new Migration(PLUGIN_ACCESSTRANSPARENCY_VERSION);
 
-    foreach (glob(dirname(__FILE__) . '/inc/*') as $filepath) {
-        if (preg_match("/inc.(.+)\.class.php/", $filepath, $matches)) {
-            $classname = 'PluginAccesstransparency' . ucfirst($matches[1]);
-            include_once $filepath;
-            if (method_exists($classname, 'install')) {
-                $classname::install($migration);
+    // 2.0.0: classes moved from inc/ (PluginAccesstransparencyX) to src/ (GlpiPlugin\Accesstransparency\X).
+    // Their name is stored as itemtype (automatic actions...): renamed before the tasks are registered again,
+    // otherwise each task would be duplicated. Rows already stored with the new name (interrupted upgrade)
+    // make the legacy ones redundant, and they would break the unicity keys.
+    foreach (plugin_accesstransparency_get_classes() as $classname) {
+        $legacy = 'PluginAccesstransparency' . substr($classname, strrpos($classname, '\\') + 1);
+        foreach ([CronTask::getTable(), DisplayPreference::getTable()] as $table) {
+            if (countElementsInTable($table, ['itemtype' => $classname]) > 0) {
+                $DB->delete($table, ['itemtype' => $legacy]);
             }
+        }
+        $migration->renameItemtype($legacy, $classname, false);
+    }
+
+    foreach (plugin_accesstransparency_get_classes() as $classname) {
+        if (method_exists($classname, 'install')) {
+            $classname::install($migration);
         }
     }
 
@@ -55,8 +83,8 @@ function plugin_accesstransparency_install(): bool
     // Registered here and not on every request; register() ignores tasks that already exist
     foreach (
         [
-            [PluginAccesstransparencyConfig::class, 'PurgeAccessTransparencyLogs'],
-            [PluginAccesstransparencyLog::class, 'PluginAccesstransparencyGetLogs'],
+            [Config::class, 'PurgeAccessTransparencyLogs'],
+            [Log::class, 'PluginAccesstransparencyGetLogs'],
         ] as [$itemtype, $name]
     ) {
         CronTask::register($itemtype, $name, HOUR_TIMESTAMP, [
@@ -89,7 +117,7 @@ function plugin_accesstransparency_migrate_legacy_tables(Migration $migration): 
     if ($DB->tableExists($old_table)) {
         $migration->displayMessage("Migrating $old_table");
 
-        $logs_table = PluginAccesstransparencyLog::getTable();
+        $logs_table = Log::getTable();
         $has_source_item = $DB->fieldExists($old_table, 'source_itemtype') && $DB->fieldExists($old_table, 'source_items_id');
 
         // All rows or none; the old table is dropped only once they are committed.
@@ -107,7 +135,7 @@ function plugin_accesstransparency_migrate_legacy_tables(Migration $migration): 
                 }
 
                 $values = [
-                    'source_type'     => PluginAccesstransparencyLog::DOCUMENT,
+                    'source_type'     => Log::DOCUMENT,
                     'source_id'       => $docid,
                     'source_date'     => $row['date_creation'],
                     'users_id'        => (int) $row['users_id'],
@@ -191,10 +219,7 @@ function plugin_accesstransparency_record_document_response(\Symfony\Component\H
     $is_legacy_send = is_string($script) && $send_script !== false && realpath($script) === $send_script;
 
     // High-Level API v2: GET /api.php[/v2.x]/Management/Document/{id}/Download
-    $api_docid = null;
-    if (preg_match('#^/api\.php(?:/v\d+(?:\.\d+)*)?/Management/Document/(\d+)/Download/?$#', $request->getPathInfo(), $matches)) {
-        $api_docid = (int) $matches[1];
-    }
+    $api_docid = plugin_accesstransparency_get_api_download_docid($request);
 
     if (!$is_legacy_send && $api_docid === null) {
         return;
@@ -204,38 +229,44 @@ function plugin_accesstransparency_record_document_response(\Symfony\Component\H
         return;
     }
 
-    $docid = $is_legacy_send
-        ? filter_var($request->query->get('docid'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]])
-        : $api_docid;
+    // Raw query values: InputBag::get() throws on arrays, which would skip the record of a served file
+    $query = $request->query->all();
+    $raw_docid = $is_legacy_send ? ($query['docid'] ?? null) : $api_docid;
+    if (!is_scalar($raw_docid)) {
+        return;
+    }
 
     // While impersonating, the session is the impersonated user's: the actor is the impersonator
     $users_id = Session::getImpersonatorId() ?? Session::getLoginUserID();
-    if ($docid === false || $docid < 1 || !$users_id || PluginAccesstransparencyConfig::isUserExcluded()) {
+    if (!$users_id || Config::isUserExcluded()) {
         return;
     }
     if (Session::isImpersonateActive()) {
         $impersonator = new User();
-        if (!$impersonator->getFromDB($users_id) || PluginAccesstransparencyConfig::isUserExcluded((string) $impersonator->fields['name'])) {
+        if (!$impersonator->getFromDB($users_id) || Config::isUserExcluded((string) $impersonator->fields['name'])) {
             return;
         }
     }
 
     // Recording must never break the download
     try {
+        // Resolved like the core does (getFromDB() keeps the digits of the raw value: "5x" or "05" serve document 5),
+        // so that no spelling of the id serves the file without being recorded
         $doc = new Document();
-        if (!$doc->getFromDB($docid)) {
+        if (!$doc->getFromDB($raw_docid)) {
             return;
         }
+        $docid = $doc->getID();
 
         // The Documents tab of an item links with itemtype/items_id, the ITIL timeline with tickets_id,
         // changes_id or problems_id (the legacy parameters are only read when itemtype is absent, like the core does)
-        $itemtype = $is_legacy_send ? $request->query->get('itemtype') : null;
-        $items_id = $is_legacy_send ? $request->query->get('items_id') : null;
+        $itemtype = $is_legacy_send ? ($query['itemtype'] ?? null) : null;
+        $items_id = $is_legacy_send ? ($query['items_id'] ?? null) : null;
         if ($is_legacy_send && $itemtype === null) {
             foreach (['tickets_id' => Ticket::class, 'changes_id' => Change::class, 'problems_id' => Problem::class] as $param => $class) {
-                if ($request->query->has($param)) {
+                if (array_key_exists($param, $query)) {
                     $itemtype = $class;
-                    $items_id = $request->query->get($param);
+                    $items_id = $query[$param];
                     break;
                 }
             }
@@ -243,21 +274,53 @@ function plugin_accesstransparency_record_document_response(\Symfony\Component\H
 
         $source = plugin_accesstransparency_get_document_source($doc, $itemtype, $items_id);
 
-        $log = new PluginAccesstransparencyLog();
+        $log = new Log();
         $log->add([
-            'source_type'     => PluginAccesstransparencyLog::DOCUMENT,
+            'source_type'     => Log::DOCUMENT,
             'source_id'       => $docid,
             'source_date'     => $_SESSION['glpi_currenttime'],
             'itemtype'        => Document::getType(),
             'items_id'        => $docid,
             'users_id'        => $users_id,
-            'new_value'       => $is_legacy_send ? '/front/document.send.php?docid=' . $docid : $request->getPathInfo(),
+            // Canonical path, not the requested one (any length, case or slashes)
+            'new_value'       => $is_legacy_send
+                ? '/front/document.send.php?docid=' . $docid
+                : '/api.php/Management/Document/' . $docid . '/Download',
             'source_itemtype' => $source[0] ?? null,
             'source_items_id' => $source[1] ?? 0,
         ]);
     } catch (\Throwable $e) {
         \Glpi\Error\ErrorHandler::logCaughtException($e);
     }
+}
+
+/**
+ * Id of the document of a High-Level API v2 download request (GET /Management/Document/{id}/Download), or null.
+ *
+ * The path is matched the way Glpi\Controller\ApiController and the HL router do: the decoded path after
+ * /api.php, slashes trimmed, the version prefix removed, case-insensitive. Matching the raw path instead would let
+ * "/api.php//management/document/5/download" or an encoded id download the file without being recorded.
+ */
+function plugin_accesstransparency_get_api_download_docid(\Symfony\Component\HttpFoundation\Request $request): ?int
+{
+    if ($request->attributes->get('_route') !== 'glpi_api') {
+        return null;
+    }
+
+    $path = '/' . trim((string) $request->attributes->get('request_parameters', ''), '/');
+    // /v1 is the legacy REST API, which serves documents with another route (not tracked)
+    if (preg_match('#^/v1(/|$)#', $path)) {
+        return null;
+    }
+    $path = (string) preg_replace('#^/v\d+(?:\.\d+)*/#', '/', $path);
+
+    if (!preg_match('#^/Management/Document/(\d+)/Download$#i', $path, $matches)) {
+        return null;
+    }
+    // Leading zeros are allowed by the route requirement (\d+), ids too large for an int match no document
+    $docid = filter_var(ltrim($matches[1], '0'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+
+    return $docid === false ? null : $docid;
 }
 
 /**
@@ -280,7 +343,7 @@ function plugin_accesstransparency_get_document_source(Document $doc, mixed $ite
 
     $item = getItemForItemtype($itemtype);
     // @phpstan-ignore instanceof.alwaysTrue (getItemForItemtype() returns false for abstract classes)
-    if (!($item instanceof CommonDBTM) || !$item->can($items_id, READ)) {
+    if (!($item instanceof CommonDBTM) || !Log::canReadItem($item, $items_id)) {
         return null;
     }
 
@@ -310,13 +373,9 @@ function plugin_accesstransparency_uninstall(): bool
 {
     $migration = new Migration(PLUGIN_ACCESSTRANSPARENCY_VERSION);
 
-    foreach (glob(dirname(__FILE__) . '/inc/*') as $filepath) {
-        if (preg_match("/inc.(.+)\.class.php/", $filepath, $matches)) {
-            $classname = 'PluginAccesstransparency' . ucfirst($matches[1]);
-            include_once $filepath;
-            if (method_exists($classname, 'uninstall')) {
-                $classname::uninstall($migration);
-            }
+    foreach (plugin_accesstransparency_get_classes() as $classname) {
+        if (method_exists($classname, 'uninstall')) {
+            $classname::uninstall($migration);
         }
     }
 

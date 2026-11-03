@@ -1,5 +1,19 @@
 # Changelog for AccessTransparency
 
+## [2.0.0-beta.1] - 2026-10-09
+### Security
+- A document download could be served without being recorded: an id with extra characters or leading zeros (`docid=5x` serves document 5), an array parameter (`itemtype[]`, `tickets_id[]`), or a High-Level API path with another case, extra slashes or an encoded id. The document and the API route are now resolved the way the core resolves them
+- Saving the plugin settings requires re-authentication, like GLPI setup
+- The Document and Profile tab classes are no longer database itemtypes: generic accesses by itemtype no longer query tables that do not exist
+
+### Changed
+- GLPI 12 support (requires GLPI 12.0)
+- Classes moved to `src/` with the `GlpiPlugin\Accesstransparency` namespace. Their stored itemtype (automatic actions, display preferences...) is renamed on update
+- CSV exports are built without `league/csv` (removed from GLPI 12) and start with a UTF-8 BOM, like the core exports
+- GLPI 12 asks for re-authentication to read users: the Document tab, its CSV and the "opened from" item only show a name, so they keep checking the rights and the entity but not the re-authentication. The User CSV export asks for it, like the User form
+- Unique Composer autoloader suffix: GLPI 12 does not load a plugin whose autoloader class collides with another plugin's
+- PHPStan configuration works both locally and in CI, without the generic "class not found" ignores
+
 ## [1.3.1] - 2026-10-07
 ### Changed
 - New installations keep the records for 12 months by default instead of keeping them all (existing installations keep their setting)
