@@ -1,6 +1,6 @@
 # Changelog for AccessTransparency
 
-## [2.0.0-beta.1] - 2026-10-09
+## [2.0.0] - 2026-10-09
 ### Security
 - A document download could be served without being recorded: an id with extra characters or leading zeros (`docid=5x` serves document 5), an array parameter (`itemtype[]`, `tickets_id[]`), or a High-Level API path with another case, extra slashes or an encoded id. The document and the API route are now resolved the way the core resolves them
 - Saving the plugin settings requires re-authentication, like GLPI setup

@@ -35,7 +35,7 @@ use GlpiPlugin\Accesstransparency\Document as PluginDocument;
 use GlpiPlugin\Accesstransparency\Log;
 use GlpiPlugin\Accesstransparency\Profile as PluginProfile;
 
-define('PLUGIN_ACCESSTRANSPARENCY_VERSION', '2.0.0-beta.1');
+define('PLUGIN_ACCESSTRANSPARENCY_VERSION', '2.0.0');
 define('PLUGIN_ACCESSTRANSPARENCY_MIN_GLPI', '12.0.0');
 // Exclusive upper bound
 define('PLUGIN_ACCESSTRANSPARENCY_MAX_GLPI', '12.1.0');
