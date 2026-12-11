@@ -8,7 +8,8 @@
 	      <en>Track and audit all user actions directly from their GLPI profile</en>
       </short>
       <long>
-	     <en>The Access Transparency plugin is a tool for GLPI that adds a new tab to each user profile, showing a centralized view of all actions performed by that user across the system. It displays a filtered log of activities—such as changes in software, computers, projects, and tickets—allowing administrators to easily track and audit user actions. The plugin leverages existing log data, requires no new database fields, and aims to provide an easy-to-use, paginated, and filterable interface similar to the current asset history view. </en>   </long>
+	     <en>The Access Transparency plugin is a tool for GLPI that adds a new tab to each user profile, showing a centralized view of all actions performed by that user across the system. It displays a filtered log of activities—such as changes in software, computers, projects, and tickets—allowing administrators to easily track and audit user actions. The plugin leverages existing log data, requires no new database fields, and aims to provide an easy-to-use, paginated, and filterable interface similar to the current asset history view. </en> 
+	  </long>
    </description>
    <homepage>https://tic.gal/glpi/glpi-plugins/accesstransparency/</homepage>
    <download>https://github.com/ticgal/accesstransparency/releases</download>
